@@ -53,7 +53,7 @@ fun ChatScreen() {
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = keyInput, onValueChange = { keyInput = it },
-                    modifier = Modifier.fillMaxWidth(), placeholder = { Text("AIza...") },
+                    modifier = Modifier.fillMaxWidth(), placeholder = { Text("AQ....") },
                     singleLine = true
                 )
                 Spacer(Modifier.height(8.dp))
@@ -107,7 +107,7 @@ fun ChatScreen() {
                             val client = OpenAIClient(
                                 apiKey = apiKey,
                                 baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                                model = "gemini-2.5-flash"
+                                model = "gemini-3.5-flash-lite"
                             )
                             val result = client.sendMessage(text, history)
                             isAiThinking = false
