@@ -32,6 +32,7 @@ import com.maya.ai.ai.providers.OpenAIClient
 import com.maya.ai.ai.voice.VoiceRecognizer
 import com.maya.ai.ai.voice.VoiceResult
 import com.maya.ai.data.models.Message
+import com.maya.ai.services.VoiceAssistantService
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -130,6 +131,17 @@ fun ChatScreen() {
             items(messages) { MessageBubble(it) }
             if (isAiThinking) item { ThinkingIndicator() }
         }
+        Button(
+            onClick = {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    ContextCompat.startForegroundService(context, Intent(context, VoiceAssistantService::class.java))
+                    messages = messages + Message(content = "Hey Maya listening started. Say: Hey Maya", isFromUser = false)
+                } else {
+                    permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+        ) { Text("Start Hey Maya") }
         if (isListening) VoiceWaveAnimation(Modifier.fillMaxWidth().height(60.dp))
         Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 3.dp) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
