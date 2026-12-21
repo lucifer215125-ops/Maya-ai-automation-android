@@ -5,22 +5,18 @@ import com.maya.ai.ai.AIManager
 import com.maya.ai.data.datastore.PreferencesManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/**
- * Central manager for all voice-related functionality
- * Coordinates speech recognition, synthesis, wake word detection, and AI responses
- */
 class VoiceManager(
     private val context: Context,
     private val aiManager: AIManager,
     private val preferencesManager: PreferencesManager
 ) {
     private val scope = CoroutineScope(Dispatchers.Main)
-    
     private val voiceRecognizer = VoiceRecognizer(context)
     private val voiceSynthesizer = VoiceSynthesizer(context)
     private val wakeWordDetector = WakeWordDetector(voiceRecognizer)
@@ -28,38 +24,24 @@ class VoiceManager(
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening
-
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking
-
     private val _currentTranscript = MutableStateFlow("")
     val currentTranscript: StateFlow<String> = _currentTranscript
 
-    init {
-        // Initialize TTS
-        voiceSynthesizer.initialize { success ->
-            if (!success) {
-                // Handle TTS initialization failure
-            }
-        }
+    private var awaitingCommand = false
+    private var wakeModeOn = false
 
-        // Listen to wake word detection
+    init {
+        voiceSynthesizer.initialize { }
         scope.launch {
             wakeWordDetector.wakeWordDetected.collect { detected ->
-                if (detected) {
-                    onWakeWordDetected()
-                }
+                if (detected && !awaitingCommand) onWakeWordDetected()
             }
         }
-
-        // Listen to voice recognition results
         scope.launch {
-            voiceRecognizer.voiceResults.collect { result ->
-                handleVoiceResult(result)
-            }
+            voiceRecognizer.voiceResults.collect { result -> handleVoiceResult(result) }
         }
-
-        // Listen to TTS events
         scope.launch {
             voiceSynthesizer.events.collect { event ->
                 when (event) {
@@ -72,22 +54,21 @@ class VoiceManager(
     }
 
     suspend fun startWakeWordDetection() {
-        val wakeWordEnabled = preferencesManager.wakeWordEnabled.first()
-        if (wakeWordEnabled) {
+        if (preferencesManager.wakeWordEnabled.first()) {
+            wakeModeOn = true
             wakeWordDetector.startDetection()
         }
     }
 
     fun stopWakeWordDetection() {
+        wakeModeOn = false
+        awaitingCommand = false
         wakeWordDetector.stopDetection()
     }
 
     fun startListening() {
         _isListening.value = true
-        scope.launch {
-            val language = preferencesManager.ttsLanguage.first()
-            voiceRecognizer.startListening(language)
-        }
+        voiceRecognizer.startListening("en-IN")
     }
 
     fun stopListening() {
@@ -107,17 +88,9 @@ class VoiceManager(
     fun speakWithCartesia(text: String) {
         scope.launch {
             val language = preferencesManager.ttsLanguage.first()
-            val result = aiManager.synthesizeSpeech(text, language)
-            
-            result.fold(
-                onSuccess = { audioData ->
-                    audioPlayer.playAudio(audioData)
-                    _isSpeaking.value = true
-                },
-                onFailure = {
-                    // Fallback to Android TTS
-                    speak(text)
-                }
+            aiManager.synthesizeSpeech(text, language).fold(
+                onSuccess = { audioPlayer.playAudio(it); _isSpeaking.value = true },
+                onFailure = { speak(text) }
             )
         }
     }
@@ -129,58 +102,49 @@ class VoiceManager(
     }
 
     private fun onWakeWordDetected() {
-        // Play acknowledgment sound or speak
+        awaitingCommand = true
+        wakeWordDetector.stopDetection()
         scope.launch {
             speak("Yes?")
-            kotlinx.coroutines.delay(1000)
+            delay(1200)
             startListening()
         }
     }
 
+    private fun resumeWakeWord() {
+        awaitingCommand = false
+        _isListening.value = false
+        if (wakeModeOn) scope.launch { delay(500); wakeWordDetector.startDetection() }
+    }
+
     private fun handleVoiceResult(result: VoiceResult) {
+        if (!awaitingCommand) return
         when (result) {
             is VoiceResult.Success -> {
                 _currentTranscript.value = result.text
-                processVoiceCommand(result.text)
+                val cmd = result.text.lowercase().replace("hey maya", "").replace("maya", "").trim()
+                if (cmd.isBlank()) {
+                    scope.launch { delay(300); startListening() }
+                } else {
+                    processVoiceCommand(cmd)
+                }
             }
-            is VoiceResult.Partial -> {
-                _currentTranscript.value = result.text
-            }
-            is VoiceResult.Error -> {
-                _currentTranscript.value = ""
-                _isListening.value = false
-            }
-            is VoiceResult.SpeechEnded -> {
-                _isListening.value = false
-            }
-            else -> { /* Ignore other events */ }
+            is VoiceResult.Partial -> _currentTranscript.value = result.text
+            is VoiceResult.Error -> resumeWakeWord()
+            else -> {}
         }
     }
 
     private fun processVoiceCommand(command: String) {
         scope.launch {
-            // Send to AI for processing
-            val result = aiManager.sendMessage(command)
-            
-            result.fold(
+            aiManager.sendMessage(command).fold(
                 onSuccess = { response ->
-                    // Speak the AI response
-                    val ttsEnabled = preferencesManager.ttsEnabled.first()
-                    if (ttsEnabled) {
-                        speak(response)
-                    }
-                    
-                    // Check if continuous listening is enabled
-                    val continuousListening = preferencesManager.continuousListening.first()
-                    if (continuousListening) {
-                        kotlinx.coroutines.delay(2000)
-                        startListening()
-                    }
+                    if (preferencesManager.ttsEnabled.first()) speak(response.take(500))
                 },
-                onFailure = { error ->
-                    speak("Sorry, I encountered an error: ${error.message}")
-                }
+                onFailure = { speak("Sorry, I encountered an error: ${it.message}") }
             )
+            delay(3000)
+            resumeWakeWord()
         }
     }
 
