@@ -1,6 +1,10 @@
 package com.maya.ai.ai.voice
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.net.Uri
 import com.maya.ai.ai.AIManager
 import com.maya.ai.data.datastore.PreferencesManager
 import kotlinx.coroutines.CoroutineScope
@@ -137,6 +141,13 @@ class VoiceManager(
 
     private fun processVoiceCommand(command: String) {
         scope.launch {
+            val cmdReply = runPhoneCommand(command)
+            if (cmdReply != null) {
+                speak(cmdReply)
+                delay(2000)
+                resumeWakeWord()
+                return@launch
+            }
             aiManager.sendMessage(command).fold(
                 onSuccess = { response ->
                     if (preferencesManager.ttsEnabled.first()) speak(response.take(500))
@@ -146,6 +157,49 @@ class VoiceManager(
             delay(3000)
             resumeWakeWord()
         }
+    }
+
+    private fun runPhoneCommand(raw: String): String? {
+        val text = raw.lowercase().trim().trimEnd('.')
+        try {
+            if ("flashlight" in text || "torch" in text) {
+                val cm = context.getSystemService(CameraManager::class.java)
+                val id = cm.cameraIdList.firstOrNull() ?: return "No flashlight found"
+                val on = "off" !in text
+                cm.setTorchMode(id, on)
+                return if (on) "Flashlight on" else "Flashlight off"
+            }
+            if (text.startsWith("call ")) {
+                val number = text.removePrefix("call ").filter { it.isDigit() || it == '+' }
+                if (number.length >= 5) {
+                    context.startActivity(
+                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    return "Calling $number"
+                }
+                return "Say the number too"
+            }
+            val appName = when {
+                text.startsWith("open ") -> text.removePrefix("open ").trim()
+                text.startsWith("launch ") -> text.removePrefix("launch ").trim()
+                else -> null
+            }
+            if (appName != null) {
+                val pm = context.packageManager
+                val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                val app = apps.firstOrNull { pm.getApplicationLabel(it).toString().lowercase() == appName }
+                    ?: apps.firstOrNull { appName in pm.getApplicationLabel(it).toString().lowercase() }
+                    ?: return "I could not find an app called $appName"
+                val launch = pm.getLaunchIntentForPackage(app.packageName)
+                    ?: return "That app cannot be opened"
+                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return "Opening ${pm.getApplicationLabel(app)}"
+            }
+        } catch (e: Exception) {
+            return "Command failed: ${e.message}"
+        }
+        return null
     }
 
     fun destroy() {
